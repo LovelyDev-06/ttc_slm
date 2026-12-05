@@ -34,47 +34,47 @@ def main():
  # below) makes its magnitude irrelevant to which strategy is picked.
  
  for i, problem in enumerate(problems, 1):
-    pid = problem["problem_id"]
-    completed.setdefault(pid, {})
+  pid = problem["problem_id"]
+  completed.setdefault(pid, {})
 
-    for strategy in strategies:
-        if strategy in completed[pid]:
-            continue
+  for strategy in strategies:
+   if strategy in completed[pid]:
+    continue
 
-        print(f"[{i}/{len(problems)}] {pid} -> {strategy}")
+   print(f"[{i}/{len(problems)}] {pid} -> {strategy}")
 
-        l = FlopLedger()
-        r = _FUNCS[strategy](
-            model, tokenizer, num_params, [problem], cfg, l
-        )[0]
-        fr = l.as_dicts()[0]
+   l = FlopLedger()
+   r = _FUNCS[strategy](
+       model, tokenizer, num_params, [problem], cfg, l
+   )[0]
+   fr = l.as_dicts()[0]
 
-        completed[pid][strategy] = {
-            "passed": bool(r["passed"]),
-            "flops": float(fr["estimated_flops"]),
-        }
+   completed[pid][strategy] = {
+    "passed": bool(r["passed"]),
+    "flops": float(fr["estimated_flops"]),
+   }
 
-        # Save locally after every strategy
-        atomic_json_save(
-            {
-                "version": 3,
-                "completed": completed,
-                "metadata": {
-                    "model": a.model,
-                    "dataset": a.dataset,
-                    "split": a.split,
-                    "limit": tag,
-                },
-            },
-            progress_path,
-        )
+   # Save locally after every strategy
+   atomic_json_save(
+       {
+        "version": 3,
+        "completed": completed,
+        "metadata": {
+            "model": a.model,
+            "dataset": a.dataset,
+            "split": a.split,
+            "limit": tag,
+        },
+       },
+       progress_path,
+   )
 
-    # Push after every N fully completed problems
-    if not a.no_push and (
-        i % push_every_n == 0 or i == len(problems)
-    ):
-        print(f"Pushing progress checkpoint after {i} problems...")
-        push_file(progress_path, cfg, hub_progress)
+   # Push after every N fully completed problems
+   if not a.no_push and (
+       i % push_every_n == 0 or i == len(problems)
+   ):
+    print(f"Pushing progress checkpoint after {i} problems...")
+    push_file(progress_path, cfg, hub_progress)
  # --- Build (embedding, best_strategy) labels -----------------------------
  # Two bugs used to skew this badly toward "greedy":
  #   1) When NO strategy passed a problem, the old code still picked a
@@ -83,8 +83,8 @@ def main():
  #      every unsolved problem it won by default even though it didn't
  #      actually solve anything -- pure noise labeled as "greedy is best".
  #   2) Python's max() breaks ties by returning the FIRST max-scoring item
- #      in `strategies`, and since strategies_available lists "greedy"
- #      first, any tie (e.g. several strategies all pass) also defaulted
+ #      in `strategies`, and since strategies_available lists "greedy" first,
+ #      any tie (e.g. several strategies all pass) also defaulted
  #      to greedy.
  # Fix: only rank strategies that actually PASSED the problem, and pick
  # the cheapest (lowest FLOPs) among those. If nothing passed, the
@@ -109,7 +109,7 @@ def main():
   raise RuntimeError("No problem was solved by any strategy -- nothing to train the router on. Check the labeling data.")
  counts=collections.Counter(labels)
  print(f"Router label distribution ({len(labeled_problems)}/{len(problems)} problems solved by >=1 strategy, {skipped} skipped -- no strategy passed):",
-       {strategies[k]: counts.get(k,0) for k in range(len(strategies))})
+        {strategies[k]: counts.get(k,0) for k in range(len(strategies))})
 
  embeddings=embed_problems(labeled_problems,cfg); X=torch.tensor(embeddings,dtype=torch.float32); y=torch.tensor(labels,dtype=torch.long)
  net=LatentRouterNet(embeddings.shape[1],cfg["router"]["hidden_dim"],cfg["router"]["latent_dim"],len(strategies)); opt=torch.optim.Adam(net.parameters(),lr=cfg["router"]["lr"],weight_decay=1e-4)
@@ -150,7 +150,7 @@ def main():
  _rng=_random.Random(42); _idx=list(range(len(labels))); _rng.shuffle(_idx)
  _n_val=max(1,int(0.2*len(_idx))); _val_idx=sorted(_idx[:_n_val]); _tr_idx=sorted(_idx[_n_val:])
  X_all=torch.tensor(embeddings,dtype=torch.float32); y_all=torch.tensor(labels,dtype=torch.long)
- X=X_all[_tr_idx]; y=y_all[_tr_idx]; X_val=X_all[_val_idx]; y_val=y_all[_val_idx]
+ X=X_all[_tr_idx]; y=y_all[_tr_idx]; X_val=X_all[_val_idx]; y_val=y_val[_val_idx]
  majority=max(counts.values())/sum(counts.values())
  print(f"Baselines: majority={majority:.2%} random={1.0/len(strategies):.2%} train_n={len(y)} val_n={len(y_val)}")
  def _balanced_acc(logits,targets):
@@ -159,7 +159,11 @@ def main():
    m=(targets==k)
    if m.sum().item()>0: recs.append((pred[m]==k).float().mean().item())
   return sum(recs)/len(recs) if recs else 0.0
- best_acc=-1.0; best_state=None; best_val=-1.0
+ best_acc=-1.0; best_state=None; best_val=-1.0; epochs_no_improve=0
+ # Early stopping configuration
+ patience = cfg["router"].get("early_stopping_patience", 10)
+ min_delta = cfg["router"].get("early_stopping_min_delta", 0.005)
+ # Train/val split + honest baselines (same method, all tracks).
  for epoch in range(start_epoch,cfg["router"]["epochs"]):
   opt.zero_grad(); logits,_=net(X); loss=loss_fn(logits,y); loss.backward(); opt.step()
   with torch.no_grad():
@@ -169,14 +173,22 @@ def main():
   # Track best-val epoch, not just the last -- small/imbalanced sets peak
   # mid-training and regress by the final epoch. Saving only the final
   # epoch silently keeps the worse model.
-  if vacc>best_val: best_val=vacc; best_acc=acc; best_state={k:v.clone() for k,v in net.state_dict().items()}
+  if vacc>best_val + min_delta:
+   best_val=vacc; best_acc=acc; best_state={k:v.clone() for k,v in net.state_dict().items()}
+   epochs_no_improve = 0
+  else:
+   epochs_no_improve += 1
   save_file(net.state_dict(),weight_resume); atomic_json_save({"version":3,"epoch":epoch+1,"loss":float(loss.item()),"metadata":{"model":a.model,"dataset":a.dataset,"split":a.split,"limit":tag}},train_state)
   # Push every 5 epochs, not every epoch -- pushing 2 files x epochs plus
   # the labeling-phase pushes can approach Hugging Face's hourly commit rate
   # limit (128/hour) in a single run.
   if not a.no_push and ((epoch+1)%5==0 or epoch+1==cfg["router"]["epochs"]): push_file(weight_resume,cfg,f"checkpoints/{os.path.basename(weight_resume)}"); push_file(train_state,cfg,f"checkpoints/{os.path.basename(train_state)}")
+  # Early stopping: if val accuracy doesn't improve for 'patience' epochs, stop training
+  if epochs_no_improve >= patience:
+   print(f"Early stopping triggered after {epoch+1} epochs (val_acc didn't improve by >{min_delta} for {patience} epochs)")
+   break
  if best_state is not None:
   net.load_state_dict(best_state); print(f"Using best checkpoint: val_acc={best_val:.2%} train_acc={best_acc:.2%} (final epoch was train {acc:.2%} val {vacc:.2%})")
  save_file(net.state_dict(),a.out); print(f"Saved trained learned latent router to {a.out}")
  if not a.no_push: push_file(a.out,cfg,f"checkpoints/{os.path.basename(a.out)}")
-if __name__=="__main__": main()
+ if __name__=="__main__": main()

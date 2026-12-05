@@ -28,8 +28,12 @@ router:
   embedding_model: "sentence-transformers/all-MiniLM-L6-v2"
   hidden_dim: 128
   latent_dim: 32
-  epochs: 20
+  epochs: 100
   lr: 0.002
+  # Early stopping patience — stops training if val_acc doesn't improve for this many epochs
+  early_stopping_patience: 10
+  # Minimum improvement required for val_acc to count as "better"
+  early_stopping_min_delta: 0.005
   strategies_available: ["greedy", "best_of_n", "self_consistency", "tree_search"]
   # Update this only after inspecting the training label distribution.
   inference_mask_unseen: []
